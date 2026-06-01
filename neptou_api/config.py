@@ -13,7 +13,7 @@ def _places_db_path() -> Path:
     raw = os.environ.get("PLACES_DB_PATH", "").strip()
     if raw:
         return Path(raw).expanduser().resolve()
-    return ROOT_DIR / "places_clean.db"
+    return ROOT_DIR / "data" / "places_clean.db"
 
 
 PLACES_DB_PATH: Path = _places_db_path()
