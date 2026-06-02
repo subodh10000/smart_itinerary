@@ -4,12 +4,24 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from neptou_api.routers import chat, health, map_search, optimize, recommendations, search
+from neptou_api import auth as admin_auth
+from neptou_api.routers import (
+    chat,
+    health,
+    map_search,
+    optimize,
+    recommendations,
+    search,
+    admin_auth as admin_auth_router,
+    admin_places,
+)
 
 load_dotenv()
 
 
 def create_app() -> FastAPI:
+    admin_auth.init_admin_table()
+
     app = FastAPI(title="Neptou AI Backend (Anthropic)", version="1.0.0")
 
     app.add_middleware(
@@ -26,6 +38,8 @@ def create_app() -> FastAPI:
     app.include_router(search.router)
     app.include_router(optimize.router)
     app.include_router(map_search.router)
+    app.include_router(admin_auth_router.router)
+    app.include_router(admin_places.router)
 
     return app
 

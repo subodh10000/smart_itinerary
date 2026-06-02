@@ -3,3 +3,5 @@ uvicorn
 pydantic
 anthropic
 python-dotenv
+python-jose[cryptography]
+passlib[bcrypt]
