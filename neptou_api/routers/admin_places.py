@@ -2,25 +2,23 @@
 
 from __future__ import annotations
 
-import sqlite3
 import uuid
-from typing import Optional
 
+import psycopg2
+import psycopg2.extras
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from neptou_api import auth
-from neptou_api.config import PLACES_DB_PATH
+from neptou_api.config import DATABASE_URL
 
 router = APIRouter(prefix="/admin/places", tags=["admin-places"])
 bearer = HTTPBearer()
 
 
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(PLACES_DB_PATH))
-    conn.row_factory = sqlite3.Row
-    return conn
+def _connect() -> psycopg2.extensions.connection:
+    return psycopg2.connect(DATABASE_URL)
 
 
 def require_admin(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
@@ -42,10 +40,11 @@ class PlaceIn(BaseModel):
 def list_places(admin: str = Depends(require_admin)):
     conn = _connect()
     try:
-        rows = conn.execute(
-            "SELECT id, name, description, latitude, longitude, geohash FROM places ORDER BY name"
-        ).fetchall()
-        return [dict(r) for r in rows]
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                "SELECT id, name, description, latitude, longitude, geohash FROM places ORDER BY name"
+            )
+            return [dict(r) for r in cur.fetchall()]
     finally:
         conn.close()
 
@@ -54,10 +53,12 @@ def list_places(admin: str = Depends(require_admin)):
 def get_place(place_id: str, admin: str = Depends(require_admin)):
     conn = _connect()
     try:
-        row = conn.execute("SELECT * FROM places WHERE id = ?", (place_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Place not found")
-        return dict(row)
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute("SELECT * FROM places WHERE id = %s", (place_id,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Place not found")
+            return dict(row)
     finally:
         conn.close()
 
@@ -67,10 +68,12 @@ def create_place(place: PlaceIn, admin: str = Depends(require_admin)):
     new_id = str(uuid.uuid4())
     conn = _connect()
     try:
-        conn.execute(
-            "INSERT INTO places (id, name, description, latitude, longitude, geohash) VALUES (?,?,?,?,?,?)",
-            (new_id, place.name, place.description, place.latitude, place.longitude, place.geohash),
-        )
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO places (id, name, description, latitude, longitude, geohash) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (new_id, place.name, place.description, place.latitude, place.longitude, place.geohash),
+            )
         conn.commit()
         return {"id": new_id, **place.model_dump()}
     finally:
@@ -81,12 +84,14 @@ def create_place(place: PlaceIn, admin: str = Depends(require_admin)):
 def update_place(place_id: str, place: PlaceIn, admin: str = Depends(require_admin)):
     conn = _connect()
     try:
-        if not conn.execute("SELECT id FROM places WHERE id = ?", (place_id,)).fetchone():
-            raise HTTPException(status_code=404, detail="Place not found")
-        conn.execute(
-            "UPDATE places SET name=?, description=?, latitude=?, longitude=?, geohash=? WHERE id=?",
-            (place.name, place.description, place.latitude, place.longitude, place.geohash, place_id),
-        )
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM places WHERE id = %s", (place_id,))
+            if not cur.fetchone():
+                raise HTTPException(status_code=404, detail="Place not found")
+            cur.execute(
+                "UPDATE places SET name=%s, description=%s, latitude=%s, longitude=%s, geohash=%s WHERE id=%s",
+                (place.name, place.description, place.latitude, place.longitude, place.geohash, place_id),
+            )
         conn.commit()
         return {"id": place_id, **place.model_dump()}
     finally:
@@ -97,9 +102,11 @@ def update_place(place_id: str, place: PlaceIn, admin: str = Depends(require_adm
 def delete_place(place_id: str, admin: str = Depends(require_admin)):
     conn = _connect()
     try:
-        if not conn.execute("SELECT id FROM places WHERE id = ?", (place_id,)).fetchone():
-            raise HTTPException(status_code=404, detail="Place not found")
-        conn.execute("DELETE FROM places WHERE id = ?", (place_id,))
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM places WHERE id = %s", (place_id,))
+            if not cur.fetchone():
+                raise HTTPException(status_code=404, detail="Place not found")
+            cur.execute("DELETE FROM places WHERE id = %s", (place_id,))
         conn.commit()
         return {"ok": True}
     finally:

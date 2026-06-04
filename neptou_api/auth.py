@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import psycopg2
+import psycopg2.extras
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 
-from neptou_api.config import PLACES_DB_PATH
+from neptou_api.config import DATABASE_URL
 
 SECRET_KEY = os.getenv("ADMIN_SECRET_KEY", "change-me-set-ADMIN_SECRET_KEY-in-env")
 ALGORITHM = "HS256"
@@ -19,23 +20,22 @@ TOKEN_EXPIRE_MINUTES = 60 * 8  # 8 hours
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(PLACES_DB_PATH))
-    conn.row_factory = sqlite3.Row
-    return conn
+def _connect() -> psycopg2.extensions.connection:
+    return psycopg2.connect(DATABASE_URL)
 
 
 def init_admin_table() -> None:
     conn = _connect()
     try:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS admin_users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                hashed_password TEXT NOT NULL,
-                created_at TEXT DEFAULT (datetime('now'))
-            )
-        """)
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS admin_users (
+                    id SERIAL PRIMARY KEY,
+                    username TEXT UNIQUE NOT NULL,
+                    hashed_password TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT NOW()
+                )
+            """)
         conn.commit()
     finally:
         conn.close()
@@ -44,18 +44,20 @@ def init_admin_table() -> None:
 def admin_count() -> int:
     conn = _connect()
     try:
-        row = conn.execute("SELECT COUNT(*) FROM admin_users").fetchone()
-        return row[0] if row else 0
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM admin_users")
+            row = cur.fetchone()
+            return row[0] if row else 0
     finally:
         conn.close()
 
 
-def get_admin_user(username: str) -> Optional[sqlite3.Row]:
+def get_admin_user(username: str) -> Optional[dict]:
     conn = _connect()
     try:
-        return conn.execute(
-            "SELECT * FROM admin_users WHERE username = ?", (username,)
-        ).fetchone()
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute("SELECT * FROM admin_users WHERE username = %s", (username,))
+            return cur.fetchone()
     finally:
         conn.close()
 
@@ -64,13 +66,15 @@ def create_admin_user(username: str, password: str) -> bool:
     hashed = pwd_context.hash(password)
     conn = _connect()
     try:
-        conn.execute(
-            "INSERT INTO admin_users (username, hashed_password) VALUES (?, ?)",
-            (username, hashed),
-        )
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO admin_users (username, hashed_password) VALUES (%s, %s)",
+                (username, hashed),
+            )
         conn.commit()
         return True
-    except sqlite3.IntegrityError:
+    except psycopg2.IntegrityError:
+        conn.rollback()
         return False
     finally:
         conn.close()
