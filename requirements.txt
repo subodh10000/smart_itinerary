@@ -5,4 +5,5 @@ anthropic
 python-dotenv
 python-jose[cryptography]
 passlib[bcrypt]
+bcrypt<4.0.0
 psycopg2-binary

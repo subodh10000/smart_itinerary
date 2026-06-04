@@ -20,6 +20,11 @@ TOKEN_EXPIRE_MINUTES = 60 * 8  # 8 hours
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
+def _prep_password(password: str) -> bytes:
+    # bcrypt hard-limits at 72 bytes; truncate to 70 for a safe margin
+    return password.encode("utf-8")[:70]
+
+
 def _connect() -> psycopg2.extensions.connection:
     return psycopg2.connect(DATABASE_URL)
 
@@ -63,7 +68,7 @@ def get_admin_user(username: str) -> Optional[dict]:
 
 
 def create_admin_user(username: str, password: str) -> bool:
-    hashed = pwd_context.hash(password)
+    hashed = pwd_context.hash(_prep_password(password))
     conn = _connect()
     try:
         with conn.cursor() as cur:
@@ -81,7 +86,7 @@ def create_admin_user(username: str, password: str) -> bool:
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
+    return pwd_context.verify(_prep_password(plain), hashed)
 
 
 def create_access_token(username: str) -> str:
