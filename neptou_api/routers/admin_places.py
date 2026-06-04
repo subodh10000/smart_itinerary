@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import uuid
+from typing import Optional
 
 import psycopg2
 import psycopg2.extras
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
@@ -30,20 +31,68 @@ def require_admin(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
 
 class PlaceIn(BaseModel):
     name: str
-    description: str = ""
-    latitude: float = 0.0
-    longitude: float = 0.0
-    geohash: str = ""
+    name_nepali: Optional[str] = None
+    description: Optional[str] = None
+    category: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    geohash: Optional[str] = None
+    is_hidden_gem: bool = False
+    tips: Optional[list[str]] = None
+    rating: Optional[float] = None
+    review_count: Optional[int] = None
+    opening_hours: Optional[str] = None
+    entry_fee: Optional[str] = None
+    image_url: Optional[str] = None
+    division_id: Optional[str] = None
 
 
 @router.get("")
-def list_places(admin: str = Depends(require_admin)):
+def list_places(
+    admin: str = Depends(require_admin),
+    name: Optional[str] = Query(default=None),
+    country: Optional[str] = Query(default=None),
+    state: Optional[str] = Query(default=None),
+    district: Optional[str] = Query(default=None),
+    municipality: Optional[str] = Query(default=None),
+    limit: int = Query(default=100, le=500),
+):
+    conditions, params = [], []
+    if name:
+        conditions.append("p.name ILIKE %s")
+        params.append(f"%{name}%")
+    if country:
+        conditions.append("d.country ILIKE %s")
+        params.append(f"%{country}%")
+    if state:
+        conditions.append("d.state ILIKE %s")
+        params.append(f"%{state}%")
+    if district:
+        conditions.append("d.district ILIKE %s")
+        params.append(f"%{district}%")
+    if municipality:
+        conditions.append("d.municipality ILIKE %s")
+        params.append(f"%{municipality}%")
+
+    where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    params.append(limit)
+
     conn = _connect()
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(
-                "SELECT id, name, description, latitude, longitude, geohash FROM places ORDER BY name"
-            )
+            cur.execute(f"""
+                SELECT p.id, p.name, p.name_nepali, p.description, p.category,
+                       p.latitude, p.longitude, p.geohash,
+                       p.is_hidden_gem, p.tips, p.rating,
+                       p.review_count, p.opening_hours, p.entry_fee,
+                       p.image_url, p.division_id,
+                       d.country, d.state, d.district, d.municipality
+                FROM places p
+                LEFT JOIN place_divisions d ON p.division_id = d.id
+                {where}
+                ORDER BY p.name
+                LIMIT %s
+            """, params)
             return [dict(r) for r in cur.fetchall()]
     finally:
         conn.close()
@@ -54,7 +103,12 @@ def get_place(place_id: str, admin: str = Depends(require_admin)):
     conn = _connect()
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("SELECT * FROM places WHERE id = %s", (place_id,))
+            cur.execute("""
+                SELECT p.*, d.country, d.state, d.district, d.municipality
+                FROM places p
+                LEFT JOIN place_divisions d ON p.division_id = d.id
+                WHERE p.id = %s
+            """, (place_id,))
             row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Place not found")
@@ -70,9 +124,14 @@ def create_place(place: PlaceIn, admin: str = Depends(require_admin)):
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO places (id, name, description, latitude, longitude, geohash) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                (new_id, place.name, place.description, place.latitude, place.longitude, place.geohash),
+                "INSERT INTO places (id, name, name_nepali, description, category, latitude, longitude, geohash, "
+                "is_hidden_gem, tips, rating, review_count, opening_hours, entry_fee, image_url, division_id) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (new_id, place.name, place.name_nepali, place.description, place.category,
+                 place.latitude, place.longitude, place.geohash,
+                 place.is_hidden_gem, place.tips,
+                 place.rating, place.review_count, place.opening_hours, place.entry_fee,
+                 place.image_url, place.division_id),
             )
         conn.commit()
         return {"id": new_id, **place.model_dump()}
@@ -89,8 +148,16 @@ def update_place(place_id: str, place: PlaceIn, admin: str = Depends(require_adm
             if not cur.fetchone():
                 raise HTTPException(status_code=404, detail="Place not found")
             cur.execute(
-                "UPDATE places SET name=%s, description=%s, latitude=%s, longitude=%s, geohash=%s WHERE id=%s",
-                (place.name, place.description, place.latitude, place.longitude, place.geohash, place_id),
+                "UPDATE places SET name=%s, name_nepali=%s, description=%s, category=%s, "
+                "latitude=%s, longitude=%s, geohash=%s, "
+                "is_hidden_gem=%s, tips=%s, rating=%s, review_count=%s, "
+                "opening_hours=%s, entry_fee=%s, image_url=%s, division_id=%s "
+                "WHERE id=%s",
+                (place.name, place.name_nepali, place.description, place.category,
+                 place.latitude, place.longitude, place.geohash,
+                 place.is_hidden_gem, place.tips,
+                 place.rating, place.review_count, place.opening_hours, place.entry_fee,
+                 place.image_url, place.division_id, place_id),
             )
         conn.commit()
         return {"id": place_id, **place.model_dump()}

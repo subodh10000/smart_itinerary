@@ -35,13 +35,17 @@ def search_places_text(query: str, limit: int) -> List[dict]:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute(
                     """
-                    SELECT name, description, geohash
-                    FROM places
-                    WHERE name ILIKE %s OR description ILIKE %s
-                    ORDER BY name
+                    SELECT p.name, p.description, p.geohash,
+                           d.country, d.state, d.district, d.municipality
+                    FROM places p
+                    LEFT JOIN place_divisions d ON p.division_id = d.id
+                    WHERE p.name ILIKE %s OR p.description ILIKE %s
+                       OR d.country ILIKE %s OR d.state ILIKE %s
+                       OR d.district ILIKE %s OR d.municipality ILIKE %s
+                    ORDER BY p.name
                     LIMIT %s
                     """,
-                    (q, q, limit),
+                    (q, q, q, q, q, q, limit),
                 )
                 return cur.fetchall()
         finally:
