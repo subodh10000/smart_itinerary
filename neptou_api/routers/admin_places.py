@@ -44,6 +44,9 @@ class PlaceIn(BaseModel):
     opening_hours: Optional[str] = None
     entry_fee: Optional[str] = None
     image_url: Optional[str] = None
+    image_author: Optional[str] = None
+    image_license: Optional[str] = None
+    image_source_url: Optional[str] = None
     division_id: Optional[str] = None
 
 
@@ -85,7 +88,7 @@ def list_places(
                        p.latitude, p.longitude, p.geohash,
                        p.is_hidden_gem, p.tips, p.rating,
                        p.review_count, p.opening_hours, p.entry_fee,
-                       p.image_url, p.division_id,
+                       p.image_url, p.image_author, p.image_license, p.image_source_url, p.division_id,
                        d.country, d.state, d.district, d.municipality
                 FROM places p
                 LEFT JOIN place_divisions d ON p.division_id = d.id
@@ -125,13 +128,13 @@ def create_place(place: PlaceIn, admin: str = Depends(require_admin)):
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO places (id, name, name_nepali, description, category, latitude, longitude, geohash, "
-                "is_hidden_gem, tips, rating, review_count, opening_hours, entry_fee, image_url, division_id) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "is_hidden_gem, tips, rating, review_count, opening_hours, entry_fee, image_url, image_author, image_license, image_source_url, division_id) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (new_id, place.name, place.name_nepali, place.description, place.category,
                  place.latitude, place.longitude, place.geohash,
                  place.is_hidden_gem, place.tips,
                  place.rating, place.review_count, place.opening_hours, place.entry_fee,
-                 place.image_url, place.division_id),
+                 place.image_url, place.image_author, place.image_license, place.image_source_url, place.division_id),
             )
         conn.commit()
         return {"id": new_id, **place.model_dump()}
@@ -151,13 +154,13 @@ def update_place(place_id: str, place: PlaceIn, admin: str = Depends(require_adm
                 "UPDATE places SET name=%s, name_nepali=%s, description=%s, category=%s, "
                 "latitude=%s, longitude=%s, geohash=%s, "
                 "is_hidden_gem=%s, tips=%s, rating=%s, review_count=%s, "
-                "opening_hours=%s, entry_fee=%s, image_url=%s, division_id=%s "
+                "opening_hours=%s, entry_fee=%s, image_url=%s, image_author=%s, image_license=%s, image_source_url=%s, division_id=%s "
                 "WHERE id=%s",
                 (place.name, place.name_nepali, place.description, place.category,
                  place.latitude, place.longitude, place.geohash,
                  place.is_hidden_gem, place.tips,
                  place.rating, place.review_count, place.opening_hours, place.entry_fee,
-                 place.image_url, place.division_id, place_id),
+                 place.image_url, place.image_author, place.image_license, place.image_source_url, place.division_id, place_id),
             )
         conn.commit()
         return {"id": place_id, **place.model_dump()}
