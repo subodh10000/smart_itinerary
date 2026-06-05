@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Optional
+from typing import Literal, Optional
 
 import psycopg2
 import psycopg2.extras
@@ -33,7 +33,7 @@ class PlaceIn(BaseModel):
     name: str
     name_nepali: Optional[str] = None
     description: Optional[str] = None
-    category: Optional[str] = None
+    category: Optional[Literal["temple", "culture", "nature", "food", "trek", "viewpoint", "unclassified"]] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     geohash: Optional[str] = None

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Neptou is a Nepal-focused AI travel companion backend. It provides a chat API (backed by Anthropic Claude), geohash-based location search, full-text place search, AI recommendations, and itinerary optimization — all over a SQLite database of Nepal places.
+Neptou is a Nepal-focused AI travel companion backend. It provides a chat API (backed by Anthropic Claude), geohash-based location search, full-text place search, AI recommendations, itinerary optimization, and an authenticated admin CRUD API — all backed by a Supabase (PostgreSQL) database.
 
 ## Setup & Running
 
@@ -16,13 +16,21 @@ uvicorn neptou_api.main:app --reload --host 0.0.0.0 --port 8000
 # API docs: http://localhost:8000/docs
 ```
 
-**Required:** `ANTHROPIC_API_KEY` in `.env`. Optional: `ANTHROPIC_MODEL` (default `claude-3-haiku-20240307`), `PLACES_DB_PATH` (default `data/places_clean.db`).
+**Required `.env` keys:**
+- `ANTHROPIC_API_KEY` — Claude API key
+- `DATABASE_URL` — Supabase PostgreSQL connection string (e.g. `postgresql://...`)
+- `SECRET_KEY` — JWT signing secret for admin tokens
+- `ANTHROPIC_MODEL` (optional) — defaults to `claude-3-haiku-20240307`
 
 ## Docker
 
 ```bash
 docker build -t neptou-api .
-docker run -p 8000:8000 -e ANTHROPIC_API_KEY=... neptou-api
+docker run -p 8000:8000 \
+  -e ANTHROPIC_API_KEY=... \
+  -e DATABASE_URL=... \
+  -e SECRET_KEY=... \
+  neptou-api
 ```
 
 ## Architecture
@@ -30,10 +38,11 @@ docker run -p 8000:8000 -e ANTHROPIC_API_KEY=... neptou-api
 ```
 neptou_api/
   main.py             ← app factory, CORS, router registration
-  config.py           ← PLACES_DB_PATH (env override or data/places_clean.db)
-  database.py         ← SQLite helpers: fetch_all_place_names, search_places_text, fetch_places_by_geohash_prefix
-  schemas.py          ← all Pydantic models
-  llm.py              ← Anthropic client; chat, recommendations, and itinerary-optimize functions
+  config.py           ← DATABASE_URL (from env)
+  database.py         ← psycopg2 helpers for places (search, geohash, list)
+  schemas.py          ← Pydantic models
+  auth.py             ← JWT creation/validation, admin table init
+  llm.py              ← Anthropic client: chat, recommendations, itinerary-optimize
   routers/
     health.py         ← GET /health
     chat.py           ← POST /api/chat
@@ -41,26 +50,60 @@ neptou_api/
     map_search.py     ← GET /api/map/search
     recommendations.py← POST /api/recommendations
     optimize.py       ← POST /api/optimize-itinerary
-data/
-  places_clean.db     ← primary SQLite database (~400+ Nepal locations)
-  places.json         ← source data exports (not loaded at runtime)
+    admin_auth.py     ← POST /admin/login, /admin/logout, /admin/register, GET /admin/status
+    admin_places.py   ← GET/POST /admin/places, GET/PUT/DELETE /admin/places/{id}
+    admin_divisions.py← GET/POST /admin/divisions, GET/PUT/DELETE /admin/divisions/{id}
 production/
-  dataManager.ipynb   ← ETL notebook used to build/clean the database
+  dataManager.ipynb   ← ETL notebook used to build/clean the database (gitignored)
 run.py                ← entry point (python3 run.py)
 ```
+
+## Database
+
+The backend uses **Supabase (PostgreSQL)**, configured via the `DATABASE_URL` env var. There is no SQLite at runtime.
+
+Legacy SQLite exports (`places_clean.db`, `places.json`, etc.) were moved to `NeptouAll/data/` — outside this git repo — for reference only.
+
+Key tables:
+- `places` — all Nepal locations (name, coordinates, geohash, category, etc.)
+- `place_divisions` — geographic hierarchy (country → state → district → municipality)
+- `admin_users` — admin accounts (created via `/admin/register`, protected by bearer token)
+
+## Admin API
+
+All `/admin/*` routes (except `/admin/login`, `/admin/register`) require a `Bearer <token>` header. Tokens are issued by `POST /admin/login` and are JWT-signed with `SECRET_KEY`.
+
+| Route | Description |
+|---|---|
+| `POST /admin/login` | Returns JWT token |
+| `POST /admin/register` | Create admin account (first-time setup) |
+| `GET /admin/status` | Check if any admin exists |
+| `GET /admin/places` | List places (filterable by name, country, state, district, municipality) |
+| `POST /admin/places` | Create a place |
+| `PUT /admin/places/{id}` | Update a place |
+| `DELETE /admin/places/{id}` | Delete a place |
+| `GET /admin/divisions` | List all place divisions |
+| `POST /admin/divisions` | Create a division |
+| `PUT /admin/divisions/{id}` | Update a division |
+| `DELETE /admin/divisions/{id}` | Delete a division |
+
+## Deployment (Render)
+
+Live at: `https://neptou-backend-5v5u.onrender.com`
+
+- Render auto-deploys from `github.com/Neptou/Neptou_BackEnd` on push to `main`
+- Free tier **spins down after ~15 min of inactivity** — first request after sleep takes 30–60 s
+- If a deploy seems stale (endpoints missing), trigger a manual redeploy from the Render dashboard
+- Check registered routes: `curl https://neptou-backend-5v5u.onrender.com/openapi.json | python3 -c "import json,sys; [print(k) for k in json.load(sys.stdin)['paths']]"`
 
 ### Key flows
 
 **Chat** (`POST /api/chat`): accepts history (capped at 20 turns) + optional `place_context`/`food_context`. `llm.py` builds a system prompt with that context and instructs Claude to return `{ response, follow_up_questions[] }` as JSON.
 
-**Recommendations** (`POST /api/recommendations`): fetches all place names from the DB, passes them + the traveler profile to Claude, which returns the top 7 ranked places with `match_score` and `is_hidden_gem`.
+**Recommendations** (`POST /api/recommendations`): fetches all place names from the DB, passes them + traveler profile to Claude, which returns the top 7 ranked places with `match_score` and `is_hidden_gem`.
 
 **Optimize itinerary** (`POST /api/optimize-itinerary`): sends the full itinerary to Claude to reorder activities within each day to minimize travel time.
 
-**Map search** (`GET /api/map/search?hash_prefix=`): prefix-match on `geohash` column in SQLite.
+**Map search** (`GET /api/map/search?hash_prefix=`): prefix-match on `geohash` column.
 
-**Text search** (`POST /api/search`): `LIKE` match on `name` and `description` columns.
-
-### Database path resolution
-
-`config.py` resolves the DB via `PLACES_DB_PATH` env var, falling back to `<repo_root>/data/places_clean.db`. Docker deployments can mount a volume and set `PLACES_DB_PATH=/data/places_clean.db`.
+**Text search** (`POST /api/search`): `ILIKE` match on `name` and `description` columns.

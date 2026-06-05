@@ -54,6 +54,18 @@ def search_places_text(query: str, limit: int) -> List[dict]:
         return []
 
 
+def fetch_all_places() -> List[dict]:
+    conn = _connect()
+    try:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                "SELECT id, name, description, latitude, longitude, geohash FROM places ORDER BY name"
+            )
+            return cur.fetchall()
+    finally:
+        conn.close()
+
+
 def fetch_places_by_geohash_prefix(hash_prefix: str) -> List[dict]:
     conn = _connect()
     try:
