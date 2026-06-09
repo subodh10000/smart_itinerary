@@ -53,6 +53,8 @@ neptou_api/
     admin_auth.py     ← POST /admin/login, /admin/logout, /admin/register, GET /admin/status
     admin_places.py   ← GET/POST /admin/places, GET/PUT/DELETE /admin/places/{id}
     admin_divisions.py← GET/POST /admin/divisions, GET/PUT/DELETE /admin/divisions/{id}
+    admin_foods.py    ← GET/POST /admin/foods, GET/PUT/DELETE /admin/foods/{id}
+    admin_emergency_contacts.py ← GET/POST /admin/emergency-contacts, GET/PUT/DELETE /admin/emergency-contacts/{id}
 production/
   dataManager.ipynb   ← ETL notebook used to build/clean the database (gitignored)
 run.py                ← entry point (python3 run.py)
@@ -67,7 +69,11 @@ Legacy SQLite exports (`places_clean.db`, `places.json`, etc.) were moved to `Ne
 Key tables:
 - `places` — all Nepal locations (name, coordinates, geohash, category, etc.)
 - `place_divisions` — geographic hierarchy (country → state → district → municipality)
+- `foods` — Nepali cuisine entries (name, category, image, region, vegetarian flag)
+- `emergency_contacts` — verified safety/emergency numbers (name, phone, category, languages, 24/7 flag, verification date)
 - `admin_users` — admin accounts (created via `/admin/register`, protected by bearer token)
+
+The `foods` and `emergency_contacts` tables are auto-created on app start via `init_foods_table()` / `init_emergency_contacts_table()` in their respective routers — same pattern as `init_admin_table()`.
 
 ## Admin API
 
@@ -86,6 +92,14 @@ All `/admin/*` routes (except `/admin/login`, `/admin/register`) require a `Bear
 | `POST /admin/divisions` | Create a division |
 | `PUT /admin/divisions/{id}` | Update a division |
 | `DELETE /admin/divisions/{id}` | Delete a division |
+| `GET /admin/foods` | List foods (filter by `name`, `category`) |
+| `POST /admin/foods` | Create a food |
+| `PUT /admin/foods/{id}` | Update a food |
+| `DELETE /admin/foods/{id}` | Delete a food |
+| `GET /admin/emergency-contacts` | List emergency contacts (filter by `name`, `category`) |
+| `POST /admin/emergency-contacts` | Create a contact |
+| `PUT /admin/emergency-contacts/{id}` | Update a contact |
+| `DELETE /admin/emergency-contacts/{id}` | Delete a contact |
 
 ## Deployment (Render)
 

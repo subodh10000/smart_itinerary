@@ -15,6 +15,8 @@ from neptou_api.routers import (
     search,
     admin_auth as admin_auth_router,
     admin_divisions,
+    admin_emergency_contacts,
+    admin_foods,
     admin_places,
 )
 
@@ -23,6 +25,8 @@ load_dotenv()
 
 def create_app() -> FastAPI:
     admin_auth.init_admin_table()
+    admin_foods.init_foods_table()
+    admin_emergency_contacts.init_emergency_contacts_table()
 
     app = FastAPI(title="Neptou AI Backend (Anthropic)", version="1.0.0")
 
@@ -44,6 +48,8 @@ def create_app() -> FastAPI:
     app.include_router(admin_auth_router.router)
     app.include_router(admin_divisions.router)
     app.include_router(admin_places.router)
+    app.include_router(admin_foods.router)
+    app.include_router(admin_emergency_contacts.router)
 
     return app
 
