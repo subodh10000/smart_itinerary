@@ -11,4 +11,6 @@ COPY neptou_api ./neptou_api
 ENV PORT=8000
 EXPOSE 8000
 
-CMD uvicorn neptou_api.main:app --host 0.0.0.0 --port ${PORT:-8000}
+# --proxy-headers: trust X-Forwarded-For from Render's proxy so per-IP
+# rate limiting sees real client IPs instead of the proxy address.
+CMD uvicorn neptou_api.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips '*'

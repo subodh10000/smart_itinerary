@@ -1,10 +1,15 @@
 from __future__ import annotations
 
-from dotenv import load_dotenv
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
+from neptou_api import config
 from neptou_api import auth as admin_auth
+from neptou_api.ratelimit import limiter
 from neptou_api.routers import (
     chat,
     health,
@@ -20,22 +25,37 @@ from neptou_api.routers import (
     admin_places,
 )
 
-load_dotenv()
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+
+# Browsers enforcing CORS only matter for the web admin/site; the iOS app
+# sends no Origin header and is unaffected by this list.
+ALLOWED_ORIGINS = [
+    "https://neptou.github.io",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
 
 
 def create_app() -> FastAPI:
+    config.validate_required_env()
+
     admin_auth.init_admin_table()
     admin_foods.init_foods_table()
     admin_emergency_contacts.init_emergency_contacts_table()
 
     app = FastAPI(title="Neptou AI Backend (Anthropic)", version="1.0.0")
 
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=ALLOWED_ORIGINS,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
     app.include_router(health.router)

@@ -13,7 +13,9 @@ from passlib.context import CryptContext
 
 from neptou_api.config import DATABASE_URL
 
-SECRET_KEY = os.getenv("ADMIN_SECRET_KEY", "change-me-set-ADMIN_SECRET_KEY-in-env")
+# No fallback: validate_required_env() rejects startup when this is unset,
+# so tokens can never be signed with a known default.
+SECRET_KEY = os.getenv("ADMIN_SECRET_KEY", "")
 ALGORITHM = "HS256"
 TOKEN_EXPIRE_MINUTES = 60 * 8  # 8 hours
 

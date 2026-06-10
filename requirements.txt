@@ -1,9 +1,12 @@
-fastapi
-uvicorn
-pydantic
-anthropic
-python-dotenv
-python-jose[cryptography]
-passlib[bcrypt]
-bcrypt<4.0.0
-psycopg2-binary
+# Pinned 2026-06-10 from a clean install (see CLAUDE.md review notes).
+# To upgrade: bump a pin, reinstall in a fresh venv, smoke-test, redeploy.
+fastapi==0.136.3
+uvicorn==0.49.0
+pydantic==2.13.4
+anthropic==0.109.1
+python-dotenv==1.2.2
+python-jose[cryptography]==3.5.0
+passlib[bcrypt]==1.7.4
+bcrypt==3.2.2
+psycopg2-binary==2.9.12
+slowapi==0.1.9

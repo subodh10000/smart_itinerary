@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. (`AGENTS.md` is a symlink to this file — edit here only.)
 
 ## Project Overview
 
@@ -19,8 +19,8 @@ uvicorn neptou_api.main:app --reload --host 0.0.0.0 --port 8000
 **Required `.env` keys:**
 - `ANTHROPIC_API_KEY` — Claude API key
 - `DATABASE_URL` — Supabase PostgreSQL connection string (e.g. `postgresql://...`)
-- `SECRET_KEY` — JWT signing secret for admin tokens
-- `ANTHROPIC_MODEL` (optional) — defaults to `claude-3-haiku-20240307`
+- `ADMIN_SECRET_KEY` — JWT signing secret for admin tokens (the code reads `ADMIN_SECRET_KEY`, not `SECRET_KEY` — see `auth.py`)
+- `ANTHROPIC_MODEL` (optional) — code default is `claude-3-haiku-20240307`, which is **retired** (Anthropic retirement date 2026-04-19). Set `ANTHROPIC_MODEL=claude-haiku-4-5` until the default in `llm.py` is updated.
 
 ## Docker
 
@@ -29,7 +29,7 @@ docker build -t neptou-api .
 docker run -p 8000:8000 \
   -e ANTHROPIC_API_KEY=... \
   -e DATABASE_URL=... \
-  -e SECRET_KEY=... \
+  -e ADMIN_SECRET_KEY=... \
   neptou-api
 ```
 
@@ -77,7 +77,7 @@ The `foods` and `emergency_contacts` tables are auto-created on app start via `i
 
 ## Admin API
 
-All `/admin/*` routes (except `/admin/login`, `/admin/register`) require a `Bearer <token>` header. Tokens are issued by `POST /admin/login` and are JWT-signed with `SECRET_KEY`.
+All `/admin/*` routes (except `/admin/login`, `/admin/register`) require a `Bearer <token>` header. Tokens are issued by `POST /admin/login` and are JWT-signed with `ADMIN_SECRET_KEY`.
 
 | Route | Description |
 |---|---|

@@ -1,9 +1,11 @@
+import logging
 import os
 import json
 from typing import List, Optional, Tuple
 
 from anthropic import AsyncAnthropic
 
+from neptou_api import config  # noqa: F401 — ensures .env is loaded before env reads
 from neptou_api.schemas import (
     ChatMessage,
     PlaceContext,
@@ -12,6 +14,16 @@ from neptou_api.schemas import (
     PlaceRecommendation,
     OptimizeRequest,
 )
+
+logger = logging.getLogger(__name__)
+
+# claude-3-haiku-20240307 (the old default) was retired by Anthropic on
+# 2026-04-19 and now returns 404. Override via ANTHROPIC_MODEL if needed.
+DEFAULT_MODEL = "claude-haiku-4-5"
+
+
+def _model() -> str:
+    return os.getenv("ANTHROPIC_MODEL", DEFAULT_MODEL)
 
 
 def build_system_prompt(place: Optional[PlaceContext], food: Optional[FoodContext]) -> str:
@@ -66,7 +78,7 @@ async def generate_answer_anthropic(
     if not api_key:
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
 
-    model = os.getenv("ANTHROPIC_MODEL", "claude-3-haiku-20240307")
+    model = _model()
 
     client = AsyncAnthropic(api_key=api_key)
 
@@ -106,7 +118,7 @@ async def generate_recommendations_anthropic(
     if not api_key:
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
 
-    model = os.getenv("ANTHROPIC_MODEL", "claude-3-haiku-20240307")
+    model = _model()
     client = AsyncAnthropic(api_key=api_key)
 
     places_csv = ", ".join(place_names[:80])
@@ -144,6 +156,7 @@ async def generate_recommendations_anthropic(
     try:
         data = _safe_parse_json(text_out)
     except (json.JSONDecodeError, ValueError):
+        logger.error("recommendations: LLM returned unparseable JSON: %.500r", text_out)
         return []
 
     if isinstance(data, dict) and "recommendations" in data:
@@ -172,7 +185,7 @@ async def generate_optimized_itinerary_anthropic(req: OptimizeRequest) -> dict:
     if not api_key:
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
 
-    model = os.getenv("ANTHROPIC_MODEL", "claude-3-haiku-20240307")
+    model = _model()
     client = AsyncAnthropic(api_key=api_key)
 
     itinerary_json = json.dumps(req.itinerary.model_dump(), indent=2)
@@ -202,6 +215,7 @@ async def generate_optimized_itinerary_anthropic(req: OptimizeRequest) -> dict:
     try:
         data = _safe_parse_json(text_out)
     except (json.JSONDecodeError, ValueError):
+        logger.error("optimize: LLM returned unparseable JSON, returning original itinerary: %.500r", text_out)
         return req.itinerary.model_dump()
 
     if not isinstance(data, dict) or "days" not in data:

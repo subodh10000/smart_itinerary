@@ -8,8 +8,10 @@ from neptou_api.schemas import MapSearchResponse, PlaceLocation
 router = APIRouter(prefix="/api", tags=["map"])
 
 
+# Sync defs: FastAPI runs them in the threadpool, keeping blocking psycopg2
+# calls off the event loop.
 @router.get("/places", response_model=MapSearchResponse)
-async def all_places() -> MapSearchResponse:
+def all_places() -> MapSearchResponse:
     rows = fetch_all_places()
     results: List[PlaceLocation] = [
         PlaceLocation(
@@ -26,7 +28,7 @@ async def all_places() -> MapSearchResponse:
 
 
 @router.get("/map/search", response_model=MapSearchResponse)
-async def search_places(hash_prefix: str = Query(..., min_length=1)) -> MapSearchResponse:
+def search_places(hash_prefix: str = Query(..., min_length=1)) -> MapSearchResponse:
     rows = fetch_places_by_geohash_prefix(hash_prefix)
 
     results: List[PlaceLocation] = []

@@ -5,3 +5,4 @@
 /data
 /neptou_api/__pycache__
 *.pyc
+/.venv-pin
