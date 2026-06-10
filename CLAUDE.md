@@ -19,8 +19,10 @@ uvicorn neptou_api.main:app --reload --host 0.0.0.0 --port 8000
 **Required `.env` keys:**
 - `ANTHROPIC_API_KEY` — Claude API key
 - `DATABASE_URL` — Supabase PostgreSQL connection string (e.g. `postgresql://...`)
-- `ADMIN_SECRET_KEY` — JWT signing secret for admin tokens (the code reads `ADMIN_SECRET_KEY`, not `SECRET_KEY` — see `auth.py`)
-- `ANTHROPIC_MODEL` (optional) — code default is `claude-3-haiku-20240307`, which is **retired** (Anthropic retirement date 2026-04-19). Set `ANTHROPIC_MODEL=claude-haiku-4-5` until the default in `llm.py` is updated.
+- `ADMIN_SECRET_KEY` — JWT signing secret for admin tokens
+- `ANTHROPIC_MODEL` (optional) — defaults to `claude-haiku-4-5` (`DEFAULT_MODEL` in `llm.py`)
+
+The app fails fast at startup if any required key is missing (`config.validate_required_env()`).
 
 ## Docker
 
@@ -37,14 +39,15 @@ docker run -p 8000:8000 \
 
 ```
 neptou_api/
-  main.py             ← app factory, CORS, router registration
-  config.py           ← DATABASE_URL (from env)
+  main.py             ← app factory, env validation, CORS allowlist, router registration
+  config.py           ← loads .env, DATABASE_URL, validate_required_env()
   database.py         ← psycopg2 helpers for places (search, geohash, list)
   schemas.py          ← Pydantic models
   auth.py             ← JWT creation/validation, admin table init
   llm.py              ← Anthropic client: chat, recommendations, itinerary-optimize
+  ratelimit.py        ← slowapi limiter (10/min per IP on the 3 LLM endpoints)
   routers/
-    health.py         ← GET /health
+    health.py         ← GET /health (checks DB; 503 when unreachable)
     chat.py           ← POST /api/chat
     search.py         ← POST /api/search
     map_search.py     ← GET /api/map/search
@@ -109,6 +112,13 @@ Live at: `https://neptou-backend-5v5u.onrender.com`
 - Free tier **spins down after ~15 min of inactivity** — first request after sleep takes 30–60 s
 - If a deploy seems stale (endpoints missing), trigger a manual redeploy from the Render dashboard
 - Check registered routes: `curl https://neptou-backend-5v5u.onrender.com/openapi.json | python3 -c "import json,sys; [print(k) for k in json.load(sys.stdin)['paths']]"`
+
+### Conventions
+
+- **CORS** is an allowlist (`ALLOWED_ORIGINS` in `main.py`): GitHub Pages + localhost:3000. Add new web origins there.
+- **Blocking DB code stays off the event loop**: DB-only routes are plain `def` (FastAPI threadpools them); async routes wrap psycopg2 calls in `run_in_threadpool`.
+- **LLM routes** are rate-limited (`@limiter.limit(LLM_RATE_LIMIT)`, handler needs a `request: Request` param) and return 502 on LLM failure instead of an unhandled 500.
+- **Dependencies are pinned** in `requirements.txt` — bump a pin, reinstall in a fresh venv, smoke-test, redeploy.
 
 ### Key flows
 
