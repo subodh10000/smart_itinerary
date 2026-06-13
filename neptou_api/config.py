@@ -11,6 +11,11 @@ load_dotenv()
 
 DATABASE_URL: str = os.environ.get("DATABASE_URL", "")
 
+# Static token that iOS clients must send as X-App-Token.
+# Set APP_TOKEN in .env / Render dashboard to enable the check.
+# If unset, the check is skipped (useful during local dev).
+APP_TOKEN: str = os.environ.get("APP_TOKEN", "")
+
 REQUIRED_ENV_VARS = ("DATABASE_URL", "ANTHROPIC_API_KEY", "ADMIN_SECRET_KEY")
 
 
