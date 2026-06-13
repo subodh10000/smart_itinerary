@@ -26,7 +26,12 @@ def _model() -> str:
     return os.getenv("ANTHROPIC_MODEL", DEFAULT_MODEL)
 
 
-def build_system_prompt(place: Optional[PlaceContext], food: Optional[FoodContext]) -> str:
+def build_system_prompt(
+    place: Optional[PlaceContext],
+    food: Optional[FoodContext],
+    db_places: Optional[List[dict]] = None,
+    db_foods: Optional[List[dict]] = None,
+) -> str:
     base = (
         "You are Neptou, a helpful AI travel companion focused on Nepal.\n"
         "Be concise, friendly, and practical.\n"
@@ -36,7 +41,7 @@ def build_system_prompt(place: Optional[PlaceContext], food: Optional[FoodContex
     )
 
     if place:
-        base += "\n\nPlace context:\n"
+        base += "\n\nPlace context (user is viewing this place):\n"
         base += f"- name: {place.name}\n"
         base += f"- description: {place.description or ''}\n"
         base += f"- category: {place.category or ''}\n"
@@ -45,10 +50,43 @@ def build_system_prompt(place: Optional[PlaceContext], food: Optional[FoodContex
             base += f"- tips: {', '.join(place.tips)}\n"
 
     if food:
-        base += "\n\nFood context:\n"
+        base += "\n\nFood context (user is viewing this dish):\n"
         base += f"- name: {food.name}\n"
         base += f"- description: {food.description or ''}\n"
         base += f"- category: {food.category or ''}\n"
+
+    if not place and not food:
+        if db_places:
+            base += "\n\nRelevant places from the Neptou database (use to ground your answer):\n"
+            for p in db_places:
+                base += f"- {p.get('name', '')}"
+                if p.get("category"):
+                    base += f" ({p['category']})"
+                if p.get("district"):
+                    base += f", {p['district']}"
+                if p.get("description"):
+                    base += f": {str(p['description'])[:300]}"
+                if p.get("rating"):
+                    base += f" [Rating: {p['rating']}]"
+                if p.get("opening_hours"):
+                    base += f" [Hours: {p['opening_hours']}]"
+                if p.get("entry_fee"):
+                    base += f" [Fee: {p['entry_fee']}]"
+                base += "\n"
+
+        if db_foods:
+            base += "\n\nRelevant foods from the Neptou database (use to ground your answer):\n"
+            for f in db_foods:
+                base += f"- {f.get('name', '')}"
+                if f.get("category"):
+                    base += f" ({f['category']})"
+                if f.get("region"):
+                    base += f", {f['region']}"
+                if f.get("is_vegetarian") is not None:
+                    base += " [vegetarian]" if f["is_vegetarian"] else " [non-vegetarian]"
+                if f.get("description"):
+                    base += f": {str(f['description'])[:200]}"
+                base += "\n"
 
     return base
 
@@ -73,6 +111,8 @@ async def generate_answer_anthropic(
     history: List[ChatMessage],
     place: Optional[PlaceContext],
     food: Optional[FoodContext],
+    db_places: Optional[List[dict]] = None,
+    db_foods: Optional[List[dict]] = None,
 ) -> Tuple[str, List[str]]:
     api_key = os.getenv("ANTHROPIC_API_KEY")
     if not api_key:
@@ -82,7 +122,7 @@ async def generate_answer_anthropic(
 
     client = AsyncAnthropic(api_key=api_key)
 
-    system = build_system_prompt(place, food)
+    system = build_system_prompt(place, food, db_places, db_foods)
     messages = to_anthropic_messages(history)
 
     resp = await client.messages.create(

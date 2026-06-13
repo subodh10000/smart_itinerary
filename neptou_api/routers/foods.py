@@ -20,12 +20,20 @@ def _connect() -> psycopg2.extensions.connection:
 @router.get("")
 def list_foods(
     category: Optional[str] = Query(default=None),
+    region: Optional[str] = Query(default=None),
+    is_vegetarian: Optional[bool] = Query(default=None),
     limit: int = Query(default=200, le=500),
 ):
     conditions, params = [], []
     if category:
         conditions.append("category ILIKE %s")
         params.append(f"%{category}%")
+    if region:
+        conditions.append("region ILIKE %s")
+        params.append(f"%{region}%")
+    if is_vegetarian is not None:
+        conditions.append("is_vegetarian = %s")
+        params.append(is_vegetarian)
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
     params.append(limit)
