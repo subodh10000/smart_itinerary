@@ -35,11 +35,23 @@ def init_foods_table() -> None:
                     category TEXT,
                     image_url TEXT,
                     image_name TEXT,
+                    image_author TEXT,
+                    image_license TEXT,
+                    image_source_url TEXT,
                     is_vegetarian BOOLEAN DEFAULT FALSE,
                     region TEXT,
                     created_at TIMESTAMP DEFAULT NOW()
                 )
             """)
+            # Add columns for existing tables that predate this migration
+            for col, typedef in [
+                ("image_author", "TEXT"),
+                ("image_license", "TEXT"),
+                ("image_source_url", "TEXT"),
+            ]:
+                cur.execute(
+                    f"ALTER TABLE foods ADD COLUMN IF NOT EXISTS {col} {typedef}"
+                )
         conn.commit()
     finally:
         conn.close()
@@ -59,6 +71,9 @@ class FoodIn(BaseModel):
     category: Optional[str] = None
     image_url: Optional[str] = None
     image_name: Optional[str] = None
+    image_author: Optional[str] = None
+    image_license: Optional[str] = None
+    image_source_url: Optional[str] = None
     is_vegetarian: bool = False
     region: Optional[str] = None
 
@@ -87,7 +102,8 @@ def list_foods(
             cur.execute(
                 f"""
                 SELECT id, name, name_nepali, description, category,
-                       image_url, image_name, is_vegetarian, region
+                       image_url, image_name, image_author, image_license, image_source_url,
+                       is_vegetarian, region
                 FROM foods
                 {where}
                 ORDER BY category NULLS LAST, name
@@ -122,8 +138,9 @@ def create_food(food: FoodIn, admin: str = Depends(require_admin)):
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO foods (id, name, name_nepali, description, category, "
-                "image_url, image_name, is_vegetarian, region) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "image_url, image_name, image_author, image_license, image_source_url, "
+                "is_vegetarian, region) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     new_id,
                     food.name,
@@ -132,6 +149,9 @@ def create_food(food: FoodIn, admin: str = Depends(require_admin)):
                     food.category,
                     food.image_url,
                     food.image_name,
+                    food.image_author,
+                    food.image_license,
+                    food.image_source_url,
                     food.is_vegetarian,
                     food.region,
                 ),
@@ -152,7 +172,8 @@ def update_food(food_id: str, food: FoodIn, admin: str = Depends(require_admin))
                 raise HTTPException(status_code=404, detail="Food not found")
             cur.execute(
                 "UPDATE foods SET name=%s, name_nepali=%s, description=%s, category=%s, "
-                "image_url=%s, image_name=%s, is_vegetarian=%s, region=%s "
+                "image_url=%s, image_name=%s, image_author=%s, image_license=%s, image_source_url=%s, "
+                "is_vegetarian=%s, region=%s "
                 "WHERE id=%s",
                 (
                     food.name,
@@ -161,6 +182,9 @@ def update_food(food_id: str, food: FoodIn, admin: str = Depends(require_admin))
                     food.category,
                     food.image_url,
                     food.image_name,
+                    food.image_author,
+                    food.image_license,
+                    food.image_source_url,
                     food.is_vegetarian,
                     food.region,
                     food_id,
