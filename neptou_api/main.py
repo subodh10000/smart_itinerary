@@ -12,6 +12,7 @@ from neptou_api import auth as admin_auth
 from neptou_api.ratelimit import limiter
 from neptou_api.routers import (
     chat,
+    foods,
     health,
     map_search,
     optimize,
@@ -60,6 +61,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(places.router)
+    app.include_router(foods.router)
     app.include_router(chat.router)
     app.include_router(recommendations.router)
     app.include_router(search.router)
