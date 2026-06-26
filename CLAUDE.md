@@ -48,6 +48,9 @@ neptou_api/
   ratelimit.py        ← slowapi limiter (10/min per IP on the 3 LLM endpoints)
   routers/
     health.py         ← GET /health (checks DB; 503 when unreachable)
+    places.py         ← GET /api/places (public bulk sync for iOS)
+    airports.py       ← GET /api/airports (public bulk sync for iOS)
+    divisions.py      ← GET /api/divisions (public bulk sync for iOS; districts + nearest_airport_id)
     chat.py           ← POST /api/chat
     search.py         ← POST /api/search
     map_search.py     ← GET /api/map/search
@@ -71,7 +74,8 @@ Legacy SQLite exports (`places_clean.db`, `places.json`, etc.) were moved to `Ne
 
 Key tables:
 - `places` — all Nepal locations (name, coordinates, geohash, category, etc.)
-- `place_divisions` — geographic hierarchy (country → state → district → municipality)
+- `place_divisions` — geographic hierarchy (country → state → district → municipality); `nearest_airport_id` FK → `airports`
+- `airports` — Nepal airports (name, iata, city, latitude, longitude); seeded via SQL, not auto-created
 - `foods` — Nepali cuisine entries (name, category, image, region, vegetarian flag)
 - `emergency_contacts` — verified safety/emergency numbers (name, phone, category, languages, 24/7 flag, verification date)
 - `admin_users` — admin accounts (created via `/admin/register`, protected by bearer token)
@@ -131,3 +135,5 @@ Live at: `https://neptou-backend-5v5u.onrender.com`
 **Map search** (`GET /api/map/search?hash_prefix=`): prefix-match on `geohash` column.
 
 **Text search** (`POST /api/search`): `ILIKE` match on `name` and `description` columns.
+
+**Bulk sync** (`GET /api/places`, `GET /api/airports`, `GET /api/divisions`): public, unauthenticated reads the iOS app pulls on startup. Plain `def` (threadpooled). The client joins places → `division_id` → divisions → `nearest_airport_id` → airports locally (no server-side relational logic).
