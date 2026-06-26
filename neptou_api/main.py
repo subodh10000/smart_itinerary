@@ -20,6 +20,7 @@ from neptou_api.routers import (
     optimize,
     places,
     recommendations,
+    routes,
     search,
     admin_auth as admin_auth_router,
     admin_divisions,
@@ -65,6 +66,7 @@ def create_app() -> FastAPI:
     app.include_router(places.router)
     app.include_router(airports.router)
     app.include_router(divisions.router)
+    app.include_router(routes.router)
     app.include_router(foods.router)
     app.include_router(chat.router)
     app.include_router(recommendations.router)

@@ -51,6 +51,7 @@ neptou_api/
     places.py         ← GET /api/places (public bulk sync for iOS)
     airports.py       ← GET /api/airports (public bulk sync for iOS)
     divisions.py      ← GET /api/divisions (public bulk sync for iOS; districts + nearest_airport_id)
+    routes.py         ← GET /api/routes (public bulk sync for iOS; district travel-edge graph)
     chat.py           ← POST /api/chat
     search.py         ← POST /api/search
     map_search.py     ← GET /api/map/search
@@ -76,6 +77,7 @@ Key tables:
 - `places` — all Nepal locations (name, coordinates, geohash, category, etc.)
 - `place_divisions` — geographic hierarchy (country → state → district → municipality); `nearest_airport_id` FK → `airports`
 - `airports` — Nepal airports (name, iata, city, latitude, longitude); seeded via SQL, not auto-created
+- `routes` — directed travel edges between districts (`from/to_division_id`, `mode`, `duration_minutes`, `seasonal`); the iOS optimizer runs shortest-path over these; seeded via SQL
 - `foods` — Nepali cuisine entries (name, category, image, region, vegetarian flag)
 - `emergency_contacts` — verified safety/emergency numbers (name, phone, category, languages, 24/7 flag, verification date)
 - `admin_users` — admin accounts (created via `/admin/register`, protected by bearer token)
@@ -136,4 +138,4 @@ Live at: `https://neptou-backend-5v5u.onrender.com`
 
 **Text search** (`POST /api/search`): `ILIKE` match on `name` and `description` columns.
 
-**Bulk sync** (`GET /api/places`, `GET /api/airports`, `GET /api/divisions`): public, unauthenticated reads the iOS app pulls on startup. Plain `def` (threadpooled). The client joins places → `division_id` → divisions → `nearest_airport_id` → airports locally (no server-side relational logic).
+**Bulk sync** (`GET /api/places`, `GET /api/airports`, `GET /api/divisions`, `GET /api/routes`): public, unauthenticated reads the iOS app pulls on startup. Plain `def` (threadpooled). The client joins places → `division_id` → divisions → `nearest_airport_id` → airports locally, and builds a district graph from `routes` for shortest-path travel costs (no server-side relational logic).
