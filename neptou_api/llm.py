@@ -1,15 +1,16 @@
 import logging
-import os
 import json
 from typing import List, Optional, Tuple
 
 from anthropic import AsyncAnthropic
 
 from neptou_api import config  # noqa: F401 — ensures .env is loaded before env reads
+from neptou_api.config import ANTHROPIC_API_KEY
 from neptou_api.schemas import (
     ChatMessage,
     PlaceContext,
     FoodContext,
+    EmergencyContactContext,
     RecommendationRequest,
     PlaceRecommendation,
     OptimizeRequest,
@@ -23,6 +24,7 @@ DEFAULT_MODEL = "claude-haiku-4-5"
 
 
 def _model() -> str:
+    import os
     return os.getenv("ANTHROPIC_MODEL", DEFAULT_MODEL)
 
 
@@ -31,6 +33,7 @@ def build_system_prompt(
     food: Optional[FoodContext],
     db_places: Optional[List[dict]] = None,
     db_foods: Optional[List[dict]] = None,
+    db_emergency_contacts: Optional[List[dict]] = None,
 ) -> str:
     base = (
         "You are Neptou, a helpful AI travel companion focused exclusively on Nepal.\n"
@@ -92,6 +95,20 @@ def build_system_prompt(
                     base += f": {str(f['description'])[:200]}"
                 base += "\n"
 
+        if db_emergency_contacts:
+            base += "\n\nRelevant emergency contacts from the Neptou database (use to ground your answer):\n"
+            for c in db_emergency_contacts:
+                base += f"- {c.get('organization', '')}"
+                if c.get("category"):
+                    base += f" ({c['category']})"
+                if c.get("district"):
+                    base += f", {c['district']}"
+                if c.get("phone"):
+                    base += f" — Phone: {c['phone']}"
+                if c.get("rag_chunk"):
+                    base += f": {str(c['rag_chunk'])[:200]}"
+                base += "\n"
+
     return base
 
 
@@ -117,16 +134,15 @@ async def generate_answer_anthropic(
     food: Optional[FoodContext],
     db_places: Optional[List[dict]] = None,
     db_foods: Optional[List[dict]] = None,
+    db_emergency_contacts: Optional[List[dict]] = None,
 ) -> Tuple[str, List[str]]:
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    if not api_key:
+    if not ANTHROPIC_API_KEY:
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
 
     model = _model()
+    client = AsyncAnthropic(api_key=ANTHROPIC_API_KEY)
 
-    client = AsyncAnthropic(api_key=api_key)
-
-    system = build_system_prompt(place, food, db_places, db_foods)
+    system = build_system_prompt(place, food, db_places, db_foods, db_emergency_contacts)
     messages = to_anthropic_messages(history)
 
     resp = await client.messages.create(
@@ -149,7 +165,7 @@ async def generate_answer_anthropic(
     followups = [str(x).strip() for x in followups if str(x).strip()]
 
     if not response_text:
-        response_text = "Sorry — I couldn’t generate a response right now."
+        response_text = "Sorry — I couldn't generate a response right now."
 
     return response_text, followups[:5]
 
@@ -158,12 +174,11 @@ async def generate_recommendations_anthropic(
     req: RecommendationRequest,
     place_names: List[str],
 ) -> List[PlaceRecommendation]:
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    if not api_key:
+    if not ANTHROPIC_API_KEY:
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
 
     model = _model()
-    client = AsyncAnthropic(api_key=api_key)
+    client = AsyncAnthropic(api_key=ANTHROPIC_API_KEY)
 
     places_csv = ", ".join(place_names[:80])
 
@@ -225,12 +240,11 @@ async def generate_recommendations_anthropic(
 
 
 async def generate_optimized_itinerary_anthropic(req: OptimizeRequest) -> dict:
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    if not api_key:
+    if not ANTHROPIC_API_KEY:
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
 
     model = _model()
-    client = AsyncAnthropic(api_key=api_key)
+    client = AsyncAnthropic(api_key=ANTHROPIC_API_KEY)
 
     itinerary_json = json.dumps(req.itinerary.model_dump(), indent=2)
 

@@ -21,10 +21,19 @@ class FoodContext(BaseModel):
     category: Optional[str] = None
 
 
+class EmergencyContactContext(BaseModel):
+    organization: str
+    category: Optional[str] = None
+    phone: Optional[str] = None
+    district: Optional[str] = None
+    rag_chunk: Optional[str] = None
+
+
 class ChatRequest(BaseModel):
     history: List[ChatMessage] = Field(min_length=1)
     place_context: Optional[PlaceContext] = None
     food_context: Optional[FoodContext] = None
+    emergency_context: Optional[EmergencyContactContext] = None
 
 
 class ChatResponse(BaseModel):
@@ -104,3 +113,27 @@ class PlaceLocation(BaseModel):
 class MapSearchResponse(BaseModel):
     count: int
     results: List[PlaceLocation]
+
+
+
+class EmergencyContactResult(BaseModel):
+    organization: str
+    category: str = ""
+    sub_category: str = ""
+    province: str = ""
+    district: str = ""
+    municipality: str = ""
+    phone: str = ""
+    address: str = ""
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    similarity: Optional[float] = None
+
+
+class EmergencyContactSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    limit: int = Field(default=5, ge=1, le=50)
+
+
+class EmergencyContactSearchResponse(BaseModel):
+    results: List[EmergencyContactResult]
