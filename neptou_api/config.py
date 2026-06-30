@@ -20,7 +20,7 @@ ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")
 # If unset, the check is skipped (useful during local dev).
 APP_TOKEN: str = os.environ.get("APP_TOKEN", "")
 
-REQUIRED_ENV_VARS = ("DATABASE_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SUPABASE_URL", "SUPABASE_KEY")
+REQUIRED_ENV_VARS = ("DATABASE_URL","ADMIN_SECRET_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SUPABASE_URL", "SUPABASE_KEY")
 
 
 def validate_required_env() -> None:
