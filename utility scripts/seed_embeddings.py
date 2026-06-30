@@ -10,7 +10,7 @@ openai = OpenAI(api_key=OPENAI_API_KEY)
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 #JSON data 
-with open("utility scripts/nepal_contacts_test.jsonl", encoding="utf-8") as f:
+with open("utility scripts/nepal_contacts_validated.json", encoding="utf-8") as f:
     data = [json.loads(line) for line in f if line.strip()]
 
 print(f"Seeding {len(data)} records into emergency_contacts_rag...")
