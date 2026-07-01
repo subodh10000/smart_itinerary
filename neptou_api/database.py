@@ -6,18 +6,27 @@ from typing import List
 
 import psycopg2
 import psycopg2.extras
-from openai import OpenAI
-from supabase import create_client
+# RAG semantic search uses OpenAI embeddings — TEMPORARILY DISABLED until the
+# OPENAI_API_KEY is provisioned (see the re-enable checklist below).
+# from openai import OpenAI
 
-from neptou_api.config import DATABASE_URL, OPENAI_API_KEY, SUPABASE_URL, SUPABASE_KEY
+from neptou_api.config import DATABASE_URL, OPENAI_API_KEY
 
-# Friend's Postgres DB — for places, foods, etc.
+# Single Postgres DB (our Supabase) — places, foods, emergency contacts, everything.
 def _connect() -> psycopg2.extensions.connection:
     return psycopg2.connect(DATABASE_URL)
 
-# Our Supabase DB — for emergency contacts RAG only
-_openai = OpenAI(api_key=OPENAI_API_KEY)
-_supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+# ---------------------------------------------------------------------------
+# RAG (OpenAI embeddings) — DISABLED until OPENAI_API_KEY is available.
+# To re-enable once the key is set in Render:
+#   1. Uncomment `from openai import OpenAI` above.
+#   2. Uncomment the `_openai = OpenAI(...)` line below and delete `_openai = None`.
+#   3. Uncomment the body of embed_for_storage().
+#   4. Uncomment the body of search_emergency_contacts().
+#   5. Uncomment the embed-on-write lines in routers/admin_emergency_contacts.py.
+# ---------------------------------------------------------------------------
+# _openai = OpenAI(api_key=OPENAI_API_KEY)
+_openai = None  # interim: no embedding client until the key arrives
 
 
 def fetch_all_place_names() -> List[str]:
@@ -142,6 +151,8 @@ def fetch_places_by_geohash_prefix(hash_prefix: str) -> List[dict]:
 
 def _embed(text: str) -> list[float]:
     """Generate embedding using OpenAI text-embedding-3-small."""
+    if _openai is None:
+        raise RuntimeError("OPENAI_API_KEY not set — embedding unavailable")
     response = _openai.embeddings.create(
         model="text-embedding-3-small",
         input=text,
@@ -149,21 +160,65 @@ def _embed(text: str) -> list[float]:
     return response.data[0].embedding
 
 
+def _vector_literal(embedding: list[float]) -> str:
+    """pgvector accepts a bracketed, comma-separated string cast to ::vector."""
+    return "[" + ",".join(str(float(x)) for x in embedding) + "]"
+
+
+def embedding_enabled() -> bool:
+    """True once an OpenAI key is configured (semantic search + embed-on-write)."""
+    return _openai is not None
+
+
+def embed_for_storage(text: str) -> str | None:
+    """Return a pgvector literal for `text`, or None when embedding is disabled.
+
+    DISABLED until OPENAI_API_KEY is available — always returns None, so admin
+    writes store a NULL embedding for now. Re-enable by uncommenting the body.
+    """
+    return None
+    # if _openai is None or not (text and text.strip()):
+    #     return None
+    # return _vector_literal(_embed(text))
+
+
+_EMERGENCY_COLUMNS = (
+    "organization, category, sub_category, province, district, "
+    "municipality, phone, address, latitude, longitude, rag_chunk"
+)
+
+
 def search_emergency_contacts(query: str, limit: int = 5) -> list[dict]:
-    """Semantic search on emergency_contacts_rag via Supabase RPC."""
-    try:
-        embedding = _embed(query)
-        result = _supabase.rpc(
-            "match_emergency_contacts",
-            {
-                "query_embedding": embedding,
-                "match_count": limit,
-            }
-        ).execute()
-        return result.data or []
-    except Exception as e:
-        print(f"search_emergency_contacts error: {e}")
-        return []
+    """Semantic (pgvector) search on emergency_contacts_rag in the main DB.
+
+    DISABLED until OPENAI_API_KEY is available — returns nothing for now
+    (semantic search must embed the query). Admin list/get/create/update/delete
+    are plain SQL and work regardless. Re-enable by uncommenting the body below.
+    """
+    return []
+    # if _openai is None:
+    #     return []
+    # try:
+    #     embedding = _vector_literal(_embed(query))
+    #     conn = _connect()
+    #     try:
+    #         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+    #             cur.execute(
+    #                 f"""
+    #                 SELECT {_EMERGENCY_COLUMNS}
+    #                 FROM emergency_contacts_rag
+    #                 WHERE embedding IS NOT NULL
+    #                 ORDER BY embedding <=> %s::vector
+    #                 LIMIT %s
+    #                 """,
+    #                 (embedding, limit),
+    #             )
+    #             return [dict(r) for r in cur.fetchall()]
+    #     finally:
+    #         conn.close()
+    # except Exception as e:
+    #     print(f"search_emergency_contacts error: {e}")
+    #     return []
 
 
 def fetch_all_emergency_contacts(
@@ -171,18 +226,35 @@ def fetch_all_emergency_contacts(
     province: str | None = None,
     limit: int = 50,
 ) -> list[dict]:
-    """Fetch emergency contacts with optional filters via Supabase client."""
+    """Fetch emergency contacts with optional filters from the main DB."""
     try:
-        query = _supabase.table("emergency_contacts_rag").select(
-            "organization, category, sub_category, province, district, "
-            "municipality, phone, address, latitude, longitude"
-        ).limit(limit)
+        conditions, params = [], []
         if category:
-            query = query.ilike("category", f"%{category}%")
+            conditions.append("category ILIKE %s")
+            params.append(f"%{category}%")
         if province:
-            query = query.ilike("province", f"%{province}%")
-        result = query.execute()
-        return result.data or []
+            conditions.append("province ILIKE %s")
+            params.append(f"%{province}%")
+        where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+        params.append(limit)
+
+        conn = _connect()
+        try:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    f"""
+                    SELECT organization, category, sub_category, province, district,
+                           municipality, phone, address, latitude, longitude
+                    FROM emergency_contacts_rag
+                    {where}
+                    ORDER BY organization
+                    LIMIT %s
+                    """,
+                    params,
+                )
+                return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
     except Exception as e:
         print(f"fetch_all_emergency_contacts error: {e}")
         return []
