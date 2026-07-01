@@ -151,9 +151,13 @@ def update_place(place_id: str, place: PlaceIn, admin: str = Depends(require_adm
             if not cur.fetchone():
                 raise HTTPException(status_code=404, detail="Place not found")
             cur.execute(
+                # tips=COALESCE(%s, tips): a NULL/omitted tips leaves the stored
+                # value untouched (defense-in-depth against clients that don't
+                # send tips), while an explicit array — including [] to clear —
+                # still overwrites.
                 "UPDATE places SET name=%s, name_nepali=%s, description=%s, category=%s, "
                 "latitude=%s, longitude=%s, geohash=%s, "
-                "is_hidden_gem=%s, tips=%s, rating=%s, review_count=%s, "
+                "is_hidden_gem=%s, tips=COALESCE(%s, tips), rating=%s, review_count=%s, "
                 "opening_hours=%s, entry_fee=%s, image_url=%s, image_author=%s, image_license=%s, image_source_url=%s, division_id=%s "
                 "WHERE id=%s",
                 (place.name, place.name_nepali, place.description, place.category,
