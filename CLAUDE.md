@@ -22,7 +22,12 @@ uvicorn neptou_api.main:app --reload --host 0.0.0.0 --port 8000
 - `ADMIN_SECRET_KEY` — JWT signing secret for admin tokens
 - `ANTHROPIC_MODEL` (optional) — defaults to `claude-haiku-4-5` (`DEFAULT_MODEL` in `llm.py`)
 
-The app fails fast at startup if any required key is missing (`config.validate_required_env()`).
+**Optional `.env` keys:**
+- `ADMIN_SETUP_SECRET` — gate for `POST /admin/register`. **Registration is DISABLED (403) unless this is set.** When set, `/admin/register` requires the caller to pass a matching `setup_secret`. There is no open first-run window; create the first admin by setting this secret, registering, then (optionally) unsetting it.
+- `OPENAI_API_KEY` — enables emergency-contacts RAG (embeddings). Currently unused/disabled in `database.py`; app boots without it.
+- `APP_TOKEN` — if set, iOS clients must send it as `X-App-Token` (skipped when unset).
+
+The app fails fast at startup if any *required* key is missing (`config.validate_required_env()`).
 
 ## Docker
 
