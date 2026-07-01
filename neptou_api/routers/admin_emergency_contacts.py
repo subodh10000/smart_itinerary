@@ -74,6 +74,7 @@ class EmergencyContactIn(BaseModel):
     name: str
     phone: str
     category: Optional[str] = None
+    province: Optional[str] = None
     description: Optional[str] = None
     available_24_7: bool = False
     languages: Optional[list[str]] = None
@@ -86,7 +87,7 @@ class EmergencyContactIn(BaseModel):
 # the rest map 1:1. RAG-only columns (geo, sub_category, verified, …) are left
 # untouched by the admin API.
 _SELECT_COLUMNS = (
-    "id, organization AS name, phone, category, rag_chunk AS description, "
+    "id, organization AS name, phone, category, province, rag_chunk AS description, "
     "available_24_7, languages, additional_info, last_verified, source_note"
 )
 
@@ -102,6 +103,7 @@ def list_contacts(
     admin: str = Depends(require_admin),
     name: Optional[str] = Query(default=None),
     category: Optional[str] = Query(default=None),
+    province: Optional[str] = Query(default=None),
     limit: int = Query(default=200, le=500),
 ):
     conditions, params = [], []
@@ -111,6 +113,9 @@ def list_contacts(
     if category:
         conditions.append("category ILIKE %s")
         params.append(f"%{category}%")
+    if province:
+        conditions.append("province ILIKE %s")
+        params.append(f"%{province}%")
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
     params.append(limit)
@@ -129,6 +134,31 @@ def list_contacts(
                 params,
             )
             return [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+@router.get("/filters")
+def filter_options(admin: str = Depends(require_admin)):
+    """Distinct categories and provinces for the admin filter dropdowns.
+
+    Declared BEFORE /{contact_id} so the literal path wins the route match in
+    FastAPI (otherwise "filters" would be captured as a contact_id).
+    """
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT DISTINCT category FROM emergency_contacts_rag "
+                "WHERE category IS NOT NULL AND category <> '' ORDER BY category"
+            )
+            categories = [r[0] for r in cur.fetchall()]
+            cur.execute(
+                "SELECT DISTINCT province FROM emergency_contacts_rag "
+                "WHERE province IS NOT NULL AND province <> '' ORDER BY province"
+            )
+            provinces = [r[0] for r in cur.fetchall()]
+        return {"categories": categories, "provinces": provinces}
     finally:
         conn.close()
 
@@ -158,20 +188,25 @@ def create_contact(contact: EmergencyContactIn, admin: str = Depends(require_adm
     conn = _connect()
     try:
         with conn.cursor() as cur:
+            # The RAG table's `id` has no sequence/IDENTITY we can rely on from
+            # here, so we compute MAX(id)+1. Lock the table for the duration of
+            # this transaction so two concurrent creates can't pick the same id.
+            cur.execute("LOCK TABLE emergency_contacts_rag IN EXCLUSIVE MODE")
             cur.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM emergency_contacts_rag")
             new_id = cur.fetchone()[0]
             cur.execute(
                 """
                 INSERT INTO emergency_contacts_rag
-                    (id, organization, phone, category, rag_chunk, available_24_7,
+                    (id, organization, phone, category, province, rag_chunk, available_24_7,
                      languages, additional_info, last_verified, source_note, embedding)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
                 """,
                 (
                     new_id,
                     contact.name,
                     contact.phone,
                     contact.category,
+                    contact.province,
                     contact.description,
                     contact.available_24_7,
                     contact.languages,
@@ -202,12 +237,12 @@ def update_contact(
                 raise HTTPException(status_code=404, detail="Contact not found")
 
             set_clauses = [
-                "organization=%s", "phone=%s", "category=%s", "rag_chunk=%s",
+                "organization=%s", "phone=%s", "category=%s", "province=%s", "rag_chunk=%s",
                 "available_24_7=%s", "languages=%s", "additional_info=%s",
                 "last_verified=%s", "source_note=%s",
             ]
             params = [
-                contact.name, contact.phone, contact.category, contact.description,
+                contact.name, contact.phone, contact.category, contact.province, contact.description,
                 contact.available_24_7, contact.languages, contact.additional_info,
                 contact.last_verified, contact.source_note,
             ]
