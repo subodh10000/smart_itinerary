@@ -1,8 +1,18 @@
-"""Admin CRUD for emergency contacts — requires Bearer token from admin login."""
+"""Admin CRUD for emergency contacts — requires Bearer token from admin login.
+
+Operates on the canonical `emergency_contacts_rag` table — the same table the
+chatbot's semantic search reads — so admin edits reach the bot. On create/update
+the row's embedding is regenerated from its text (embed-on-write). Until an
+OpenAI key is configured the row is written with a NULL embedding and stays
+reachable via keyword search; it is upgraded to semantic once backfilled.
+
+The API request/response field names are kept stable (`name`, `description`, …)
+so the web admin and iOS clients need no changes. Internally `name` maps to the
+`organization` column and `description` maps to `rag_chunk`.
+"""
 
 from __future__ import annotations
 
-import uuid
 from datetime import date
 from typing import Optional
 
@@ -14,6 +24,7 @@ from pydantic import BaseModel
 
 from neptou_api import auth
 from neptou_api.config import DATABASE_URL
+from neptou_api.database import embed_for_storage
 
 router = APIRouter(prefix="/admin/emergency-contacts", tags=["admin-emergency-contacts"])
 bearer = HTTPBearer()
@@ -24,25 +35,30 @@ def _connect() -> psycopg2.extensions.connection:
 
 
 def init_emergency_contacts_table() -> None:
+    """Ensure the canonical RAG table has the admin-editable columns.
+
+    The table and its pgvector `embedding` column are created out of band (via
+    the data migration); here we only add the editorial columns the admin panel
+    needs if they are missing. Idempotent, and tolerant of the table being
+    absent (e.g. a local DB without the migration) so startup never fails.
+    """
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS emergency_contacts (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    phone TEXT NOT NULL,
-                    category TEXT,
-                    description TEXT,
-                    available_24_7 BOOLEAN DEFAULT FALSE,
-                    languages TEXT[] DEFAULT '{}',
-                    additional_info TEXT,
-                    last_verified DATE,
-                    source_note TEXT,
-                    created_at TIMESTAMP DEFAULT NOW()
-                )
-            """)
+            cur.execute(
+                """
+                ALTER TABLE emergency_contacts_rag
+                    ADD COLUMN IF NOT EXISTS available_24_7 BOOLEAN DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS languages TEXT[] DEFAULT '{}',
+                    ADD COLUMN IF NOT EXISTS additional_info TEXT,
+                    ADD COLUMN IF NOT EXISTS last_verified DATE,
+                    ADD COLUMN IF NOT EXISTS source_note TEXT
+                """
+            )
         conn.commit()
+    except Exception as e:  # table missing locally, etc. — don't block startup
+        conn.rollback()
+        print(f"init_emergency_contacts_table: skipped ({e})")
     finally:
         conn.close()
 
@@ -66,6 +82,21 @@ class EmergencyContactIn(BaseModel):
     source_note: Optional[str] = None
 
 
+# API field names ← RAG columns. `name`←organization, `description`←rag_chunk;
+# the rest map 1:1. RAG-only columns (geo, sub_category, verified, …) are left
+# untouched by the admin API.
+_SELECT_COLUMNS = (
+    "id, organization AS name, phone, category, rag_chunk AS description, "
+    "available_24_7, languages, additional_info, last_verified, source_note"
+)
+
+
+def _embed_input(contact: EmergencyContactIn) -> str:
+    """Text the row's embedding is built from — mirrors what chat searches on."""
+    parts = [contact.name, contact.category, contact.description, contact.additional_info]
+    return ". ".join(p for p in parts if p)
+
+
 @router.get("")
 def list_contacts(
     admin: str = Depends(require_admin),
@@ -75,7 +106,7 @@ def list_contacts(
 ):
     conditions, params = [], []
     if name:
-        conditions.append("name ILIKE %s")
+        conditions.append("organization ILIKE %s")
         params.append(f"%{name}%")
     if category:
         conditions.append("category ILIKE %s")
@@ -89,11 +120,10 @@ def list_contacts(
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 f"""
-                SELECT id, name, phone, category, description, available_24_7,
-                       languages, additional_info, last_verified, source_note
-                FROM emergency_contacts
+                SELECT {_SELECT_COLUMNS}
+                FROM emergency_contacts_rag
                 {where}
-                ORDER BY category NULLS LAST, name
+                ORDER BY category NULLS LAST, organization
                 LIMIT %s
                 """,
                 params,
@@ -104,11 +134,14 @@ def list_contacts(
 
 
 @router.get("/{contact_id}")
-def get_contact(contact_id: str, admin: str = Depends(require_admin)):
+def get_contact(contact_id: int, admin: str = Depends(require_admin)):
     conn = _connect()
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("SELECT * FROM emergency_contacts WHERE id = %s", (contact_id,))
+            cur.execute(
+                f"SELECT {_SELECT_COLUMNS} FROM emergency_contacts_rag WHERE id = %s",
+                (contact_id,),
+            )
             row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Contact not found")
@@ -119,14 +152,21 @@ def get_contact(contact_id: str, admin: str = Depends(require_admin)):
 
 @router.post("")
 def create_contact(contact: EmergencyContactIn, admin: str = Depends(require_admin)):
-    new_id = str(uuid.uuid4())
+    # RAG embed-on-write — DISABLED until OPENAI_API_KEY is available:
+    # embedding = embed_for_storage(_embed_input(contact))
+    embedding = None
     conn = _connect()
     try:
         with conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM emergency_contacts_rag")
+            new_id = cur.fetchone()[0]
             cur.execute(
-                "INSERT INTO emergency_contacts (id, name, phone, category, description, "
-                "available_24_7, languages, additional_info, last_verified, source_note) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                """
+                INSERT INTO emergency_contacts_rag
+                    (id, organization, phone, category, rag_chunk, available_24_7,
+                     languages, additional_info, last_verified, source_note, embedding)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+                """,
                 (
                     new_id,
                     contact.name,
@@ -138,6 +178,7 @@ def create_contact(contact: EmergencyContactIn, admin: str = Depends(require_adm
                     contact.additional_info,
                     contact.last_verified,
                     contact.source_note,
+                    embedding,
                 ),
             )
         conn.commit()
@@ -147,29 +188,39 @@ def create_contact(contact: EmergencyContactIn, admin: str = Depends(require_adm
 
 
 @router.put("/{contact_id}")
-def update_contact(contact_id: str, contact: EmergencyContactIn, admin: str = Depends(require_admin)):
+def update_contact(
+    contact_id: int, contact: EmergencyContactIn, admin: str = Depends(require_admin)
+):
+    # RAG embed-on-write — DISABLED until OPENAI_API_KEY is available:
+    # embedding = embed_for_storage(_embed_input(contact))
+    embedding = None
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT id FROM emergency_contacts WHERE id = %s", (contact_id,))
+            cur.execute("SELECT id FROM emergency_contacts_rag WHERE id = %s", (contact_id,))
             if not cur.fetchone():
                 raise HTTPException(status_code=404, detail="Contact not found")
+
+            set_clauses = [
+                "organization=%s", "phone=%s", "category=%s", "rag_chunk=%s",
+                "available_24_7=%s", "languages=%s", "additional_info=%s",
+                "last_verified=%s", "source_note=%s",
+            ]
+            params = [
+                contact.name, contact.phone, contact.category, contact.description,
+                contact.available_24_7, contact.languages, contact.additional_info,
+                contact.last_verified, contact.source_note,
+            ]
+            # Only overwrite the embedding when we actually computed one, so an
+            # edit made before the key exists doesn't wipe an imported vector.
+            if embedding is not None:
+                set_clauses.append("embedding=%s::vector")
+                params.append(embedding)
+            params.append(contact_id)
+
             cur.execute(
-                "UPDATE emergency_contacts SET name=%s, phone=%s, category=%s, description=%s, "
-                "available_24_7=%s, languages=%s, additional_info=%s, last_verified=%s, source_note=%s "
-                "WHERE id=%s",
-                (
-                    contact.name,
-                    contact.phone,
-                    contact.category,
-                    contact.description,
-                    contact.available_24_7,
-                    contact.languages,
-                    contact.additional_info,
-                    contact.last_verified,
-                    contact.source_note,
-                    contact_id,
-                ),
+                f"UPDATE emergency_contacts_rag SET {', '.join(set_clauses)} WHERE id=%s",
+                params,
             )
         conn.commit()
         return {"id": contact_id, **contact.model_dump(mode="json")}
@@ -178,14 +229,14 @@ def update_contact(contact_id: str, contact: EmergencyContactIn, admin: str = De
 
 
 @router.delete("/{contact_id}")
-def delete_contact(contact_id: str, admin: str = Depends(require_admin)):
+def delete_contact(contact_id: int, admin: str = Depends(require_admin)):
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT id FROM emergency_contacts WHERE id = %s", (contact_id,))
+            cur.execute("SELECT id FROM emergency_contacts_rag WHERE id = %s", (contact_id,))
             if not cur.fetchone():
                 raise HTTPException(status_code=404, detail="Contact not found")
-            cur.execute("DELETE FROM emergency_contacts WHERE id = %s", (contact_id,))
+            cur.execute("DELETE FROM emergency_contacts_rag WHERE id = %s", (contact_id,))
         conn.commit()
         return {"ok": True}
     finally:
