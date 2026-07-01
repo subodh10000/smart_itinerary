@@ -10,3 +10,8 @@ passlib[bcrypt]==1.7.4
 bcrypt==3.2.2
 psycopg2-binary==2.9.12
 slowapi==0.1.9
+# Used only by the emergency-contacts RAG path (embeddings), currently disabled
+# in database.py until OPENAI_API_KEY is provisioned. Pinned now so the re-enable
+# is a one-line uncomment, not a dependency hunt. supabase is intentionally NOT
+# pinned: the relink to the single Postgres DB removed the Supabase SDK entirely.
+openai==2.44.0

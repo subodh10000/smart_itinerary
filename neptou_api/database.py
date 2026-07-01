@@ -24,6 +24,13 @@ def _connect() -> psycopg2.extensions.connection:
 #   3. Uncomment the body of embed_for_storage().
 #   4. Uncomment the body of search_emergency_contacts().
 #   5. Uncomment the embed-on-write lines in routers/admin_emergency_contacts.py.
+#
+# WARNING when re-enabling: do NOT construct the client at module import time
+# like the line below. `import database` runs before main.py calls
+# config.validate_required_env(), so `OpenAI(api_key=OPENAI_API_KEY)` with an
+# unset key raises at import and masks the clean "missing env var" error. Prefer
+# lazy construction inside _embed() (build/cache the client on first use), or
+# gate it on `if OPENAI_API_KEY:` so a missing key degrades instead of crashing.
 # ---------------------------------------------------------------------------
 # _openai = OpenAI(api_key=OPENAI_API_KEY)
 _openai = None  # interim: no embedding client until the key arrives
