@@ -13,6 +13,7 @@ concurrently (asyncio.gather). A subagent:
 import asyncio
 import logging
 import os
+from . import appcache
 
 from anthropic import AsyncAnthropic
 
@@ -53,7 +54,11 @@ async def _read_one(
 
     if client is None:  # scripted mode — pass raw text through
         return {"url": url, "title": article["title"], "summary": article["content"]}
-
+    
+    cached = await appcache.get_article_summary(url)
+    if cached is not None:
+        return {"url": url, "title": cached["title"], "summary": cached["summary"]}
+    
     try:
         resp = await client.with_options(
             timeout=READER_CALL_TIMEOUT_SECONDS,
@@ -74,7 +79,9 @@ async def _read_one(
         return {"url": url, "title": article["title"], "error": str(e)}
 
     summary = next((b.text for b in resp.content if b.type == "text"), "")
+    await appcache.set_article_summary(url, article["title"], summary)
     return {"url": url, "title": article["title"], "summary": summary}
+
 
 
 # asyncio primitives bind to the loop they're first awaited on, so the shared

@@ -14,13 +14,14 @@ import os
 
 from anthropic import APIStatusError, AsyncAnthropic
 from pydantic import ValidationError
-
+from . import appcache
 from .corpus import CITY_FOODS, SPOTS, get_city_event_highlights, search_travel_blogs
 from .models import Itinerary, ItineraryRequest, itinerary_tool_schema
 from .progress import ProgressBus
 from .subagents import read_articles_in_parallel
 
-ORCHESTRATOR_MODEL = os.environ.get("NEPTO_ORCHESTRATOR_MODEL", "claude-opus-4-8")
+# ORCHESTRATOR_MODEL = os.environ.get("NEPTO_ORCHESTRATOR_MODEL", "claude-opus-4-8")
+ORCHESTRATOR_MODEL = os.environ.get("NEPTO_ORCHESTRATOR_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
 MAX_TURNS = max(1, int(os.environ.get("NEPTO_MAX_TURNS", "12")))
 # Deliberately snug: every healthy turn observed is <=1600 output tokens, and
 # thinking adds a few K more. The cap's real job is to make DEGENERATE turns
@@ -113,27 +114,25 @@ TOOLS = [
             "(a 3-day trip = exactly 3 DayPlan entries), submitted in ONE call — "
             "never submit days individually. Keep descriptions to 1-2 sentences."
         ),
-        # NOT strict: constrained-grammar decoding was observed degenerating on
-        # this long payload (duplicated spots, junk values, truncated arrays,
-        # 16K-token runaways). Unconstrained JSON + pydantic validation with
-        # corrective feedback proved reliable; pydantic enforces the schema.
         "input_schema": itinerary_tool_schema(),
     },
 ]
 
-# Prompt caching: tools render before system, so a breakpoint on the (stable)
-# system block caches tools + system together across every turn and request.
 SYSTEM_BLOCKS = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
 
-# One client for the whole process: reuses the connection pool across requests
-# instead of paying TLS/pool setup per run and leaking unclosed pools.
 _anthropic_client: AsyncAnthropic | None = None
 
 
 def get_anthropic_client() -> AsyncAnthropic:
     global _anthropic_client
     if _anthropic_client is None:
-        _anthropic_client = AsyncAnthropic()
+        # Pull the OpenRouter key from your environment variables
+        openrouter_key = os.environ.get("OPENROUTER_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+
+        _anthropic_client = AsyncAnthropic(
+            base_url="https://openrouter.ai/api",
+            api_key=openrouter_key,
+        )
     return _anthropic_client
 
 
@@ -171,7 +170,6 @@ async def _handle_tool(
     elif name == "send_to_user":
         msg = args["message"].strip()
         if msg.lower().startswith("reading"):
-            # Grounding audit: reading claims must come from actual fetches.
             result["content"] = "Rejected: 'Reading ...' statuses are emitted automatically on successful fetches. Do not claim reads."
             result["is_error"] = True
         else:
@@ -180,14 +178,19 @@ async def _handle_tool(
 
     elif name == "submit_itinerary":
         if state["itinerary"] is not None:
-            # Duplicate submit in the same or a later turn: keep the accepted
-            # plan deterministic — first valid submission wins.
             result["content"] = "Itinerary already accepted; the first submission was kept."
             return result
         if state["successful_reads"] == 0:
             result["content"] = "Rejected: no articles were successfully read yet. Research before submitting."
             result["is_error"] = True
             return result
+        
+        if not state.get("last_turn_thinking", False):
+            logger.warning(
+                "submit_itinerary called on a turn with thinking disabled request_id=%s — heuristic gap, tighten needs_thinking condition",
+                request_id,
+            )
+
         await bus.send("Validating itinerary")
         try:
             itinerary = Itinerary.model_validate(args)
@@ -225,15 +228,7 @@ async def _handle_tool(
 async def _execute_tool_batch(
     tool_uses: list, client, bus: ProgressBus, state: dict, req: ItineraryRequest, request_id: str | None = None
 ) -> list[dict]:
-    """Execute one turn's tool calls.
-
-    Independent tools run concurrently; submit_itinerary is deferred until the
-    others finish, so a same-turn read_articles + submit_itinerary can never
-    race on state["successful_reads"]. A crashing handler becomes an is_error
-    tool_result instead of killing the turn — every tool_use is guaranteed a
-    matching tool_result, and sibling tasks are never orphaned mid-flight.
-    """
-
+    """Execute one turn's tool calls."""
     async def safe(block) -> dict:
         try:
             return await _handle_tool(block, client, bus, state, req, request_id=request_id)
@@ -254,32 +249,29 @@ async def _execute_tool_batch(
     return [results[b.id] for b in tool_uses]
 
 
-async def _orchestrator_turn(client: AsyncAnthropic, messages: list[dict], request_id: str | None):
-    """One orchestrator turn. The SDK retries failures of the initial request;
-    an overload/5xx arriving MID-STREAM raises past those retries, so we allow
-    exactly one turn-level replay for that case. Streaming means a long
-    generation is never wall-clock-cancelled — the timeout only fires if the
-    stream stalls between chunks. Top-level cache_control auto-caches the
-    growing conversation prefix each turn."""
+async def _orchestrator_turn(client: AsyncAnthropic, messages: list[dict], request_id: str | None, needs_thinking: bool):
+    """One orchestrator turn with conditionally added adaptive thinking constraints."""
     turn_client = client.with_options(
         timeout=ORCHESTRATOR_CALL_TIMEOUT_SECONDS,
         max_retries=ORCHESTRATOR_RETRIES,
     )
+    
+    stream_kwargs = dict(
+        model=ORCHESTRATOR_MODEL,
+        max_tokens=ORCHESTRATOR_MAX_TOKENS,
+        cache_control={"type": "ephemeral"},
+        system=SYSTEM_BLOCKS,
+        tools=TOOLS,
+        messages=messages,
+    )
+    
+    if needs_thinking:
+        stream_kwargs["thinking"] = {"type": "adaptive"}
+        stream_kwargs["output_config"] = {"effort": ORCHESTRATOR_EFFORT}
+
     for attempt in (0, 1):
         try:
-            async with turn_client.messages.stream(
-                model=ORCHESTRATOR_MODEL,
-                max_tokens=ORCHESTRATOR_MAX_TOKENS,
-                # Adaptive thinking stabilizes long strict-JSON composition:
-                # without it the model intermittently degenerates mid-payload
-                # (duplicated spots, junk values, truncated days arrays).
-                thinking={"type": "adaptive"},
-                output_config={"effort": ORCHESTRATOR_EFFORT},
-                cache_control={"type": "ephemeral"},
-                system=SYSTEM_BLOCKS,
-                tools=TOOLS,
-                messages=messages,
-            ) as stream:
+            async with turn_client.messages.stream(**stream_kwargs) as stream:
                 resp = await stream.get_final_message()
             break
         except APIStatusError as e:
@@ -291,20 +283,19 @@ async def _orchestrator_turn(client: AsyncAnthropic, messages: list[dict], reque
                 continue
             raise
     logger.info(
-        "Orchestrator turn request_id=%s stop_reason=%s in=%s cached=%s out=%s",
+        "Orchestrator turn request_id=%s stop_reason=%s in=%s cached=%s out=%s thinking=%s",
         request_id,
         resp.stop_reason,
         resp.usage.input_tokens,
         resp.usage.cache_read_input_tokens,
         resp.usage.output_tokens,
+        needs_thinking,
     )
     return resp
 
 
 async def run_agent(req: ItineraryRequest, bus: ProgressBus, request_id: str | None = None) -> None:
-    """Run the research agent. Does NOT close the bus — the request handler
-    (main._run_guarded) owns the close, so its specific timeout/error message
-    is never shadowed by a generic close-time fallback."""
+    """Run the research agent."""
     try:
         logger.info(
             "Agent start request_id=%s destinations=%s days=%s",
@@ -318,7 +309,14 @@ async def run_agent(req: ItineraryRequest, bus: ProgressBus, request_id: str | N
             return
 
         client = get_anthropic_client()
-        state = {"successful_reads": 0, "itinerary": None, "overflow_retries": 0}
+        cache_key = appcache.itinerary_cache_key(req)
+        cached_itinerary = await appcache.get_cached_itinerary(cache_key)
+        if cached_itinerary is not None:
+            await bus.send("Found a matching plan")
+            await bus.itinerary(cached_itinerary)
+            return
+        
+        state = {"successful_reads": 0, "itinerary": None, "overflow_retries": 0, "last_turn_thinking": False}
         task = (
             f"Plan a {req.days}-day Nepal trip covering: {', '.join(req.destinations)}. "
             f"Traveler interests: {', '.join(req.interests) or 'general sightseeing'}. "
@@ -330,19 +328,15 @@ async def run_agent(req: ItineraryRequest, bus: ProgressBus, request_id: str | N
         messages = [{"role": "user", "content": task}]
 
         for turn in range(MAX_TURNS):
-            resp = await _orchestrator_turn(client, messages, request_id)
+            needs_thinking = state["successful_reads"] > 0
+            state["last_turn_thinking"] = needs_thinking
+            
+            resp = await _orchestrator_turn(client, messages, request_id, needs_thinking)
 
-            # Terminal stop reasons get a specific user-facing error instead of
-            # falling through to the generic "did not produce an itinerary".
             if resp.stop_reason == "refusal":
                 await bus.error("The planner declined this request. Try different destinations or interests.")
                 return
             if resp.stop_reason == "max_tokens":
-                # Output overflowed the cap (usually a runaway submit_itinerary
-                # JSON — strict mode rejects maxItems, so the grammar can't stop
-                # it). The truncated turn is DISCARDED (incomplete tool_use blocks
-                # would corrupt the conversation) and the model gets one retry
-                # with explicit conciseness bounds before we give up.
                 shape = [(b.type, len(getattr(b, "text", "") or "")) for b in resp.content]
                 logger.warning(
                     "Turn overflowed max_tokens request_id=%s attempt=%s blocks=%s",
@@ -372,12 +366,10 @@ async def run_agent(req: ItineraryRequest, bus: ProgressBus, request_id: str | N
                 if resp.stop_reason == "pause_turn":
                     continue
                 break
-            # All results go back in ONE user message; batch executor handles
-            # concurrency, submit sequencing, and per-handler fault isolation.
+            
             results = await _execute_tool_batch(tool_uses, client, bus, state, req, request_id=request_id)
             content: list = list(results)
             if turn == MAX_TURNS - 2 and state["itinerary"] is None:
-                # The next turn is the last one — tell the model to land the plane.
                 content.append({
                     "type": "text",
                     "text": "This is your final turn: call submit_itinerary now with your best complete plan.",
@@ -392,10 +384,12 @@ async def run_agent(req: ItineraryRequest, bus: ProgressBus, request_id: str | N
         if state["itinerary"] is None:
             await bus.error("The agent did not produce a valid itinerary.")
         else:
-            await bus.itinerary(state["itinerary"].model_dump())
+            payload = state["itinerary"].model_dump()
+            await appcache.set_cached_itinerary(cache_key, payload)
+            await bus.itinerary(payload)
             logger.info("Agent completed request_id=%s", request_id)
+
     except APIStatusError as e:
-        # Full detail goes to logs; users get a clean, actionable message.
         logger.exception("Agent API error request_id=%s status=%s", request_id, e.status_code)
         if e.status_code == 429 or e.status_code >= 500:
             await bus.error("The AI service is briefly overloaded. Please try again in a moment.")

@@ -22,7 +22,7 @@ APP_TOKEN: str = os.environ.get("APP_TOKEN", "")
 # still boots and every feature works — emergency-contact search just falls back
 # to keyword matching instead of semantic (pgvector) search. Add it back here
 # once the key is permanent if you want a hard fail-fast guarantee.
-REQUIRED_ENV_VARS = ("DATABASE_URL", "ADMIN_SECRET_KEY", "ANTHROPIC_API_KEY")
+REQUIRED_ENV_VARS = ("DATABASE_URL", "ADMIN_SECRET_KEY", "ANTHROPIC_API_KEY","OPENROUTER_API_KEY")
 
 
 def validate_required_env() -> None:
