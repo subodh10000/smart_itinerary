@@ -248,6 +248,19 @@ async def _execute_tool_batch(
         results[block.id] = await safe(block)
     return [results[b.id] for b in tool_uses]
 
+def _is_transient(e: APIStatusError) -> bool:
+    """True for retryable failures: real 429/5xx, OR a provider-capacity
+    error smuggled inside a 200 (OpenRouter streams some upstream failures
+    as SSE error frames without setting a non-2xx HTTP status)."""
+    if e.status_code == 429 or e.status_code >= 500:
+        return True
+    body = getattr(e, "body", None)
+    if isinstance(body, dict):
+        err = body.get("error", {})
+        if isinstance(err, dict) and err.get("error_type") == "provider_unavailable":
+            return True
+    return "provider_unavailable" in str(e)
+
 
 async def _orchestrator_turn(client: AsyncAnthropic, messages: list[dict], request_id: str | None, needs_thinking: bool):
     """One orchestrator turn with conditionally added adaptive thinking constraints."""
@@ -255,7 +268,7 @@ async def _orchestrator_turn(client: AsyncAnthropic, messages: list[dict], reque
         timeout=ORCHESTRATOR_CALL_TIMEOUT_SECONDS,
         max_retries=ORCHESTRATOR_RETRIES,
     )
-    
+ 
     stream_kwargs = dict(
         model=ORCHESTRATOR_MODEL,
         max_tokens=ORCHESTRATOR_MAX_TOKENS,
@@ -264,22 +277,24 @@ async def _orchestrator_turn(client: AsyncAnthropic, messages: list[dict], reque
         tools=TOOLS,
         messages=messages,
     )
-    
+ 
     if needs_thinking:
         stream_kwargs["thinking"] = {"type": "adaptive"}
         stream_kwargs["output_config"] = {"effort": ORCHESTRATOR_EFFORT}
-
-    for attempt in (0, 1):
+ 
+    RETRY_DELAYS = (2.0, 4.0)
+    for attempt in range(len(RETRY_DELAYS) + 1):
         try:
             async with turn_client.messages.stream(**stream_kwargs) as stream:
                 resp = await stream.get_final_message()
             break
         except APIStatusError as e:
-            if attempt == 0 and (e.status_code == 429 or e.status_code >= 500):
+            if attempt < len(RETRY_DELAYS) and _is_transient(e):
                 logger.warning(
-                    "Turn hit %s mid-stream request_id=%s; replaying once", e.status_code, request_id
+                    "Turn hit transient error (status=%s) request_id=%s; retrying in %.0fs (attempt %s/%s)",
+                    e.status_code, request_id, RETRY_DELAYS[attempt], attempt + 1, len(RETRY_DELAYS),
                 )
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(RETRY_DELAYS[attempt])
                 continue
             raise
     logger.info(
@@ -292,6 +307,7 @@ async def _orchestrator_turn(client: AsyncAnthropic, messages: list[dict], reque
         needs_thinking,
     )
     return resp
+ 
 
 
 async def run_agent(req: ItineraryRequest, bus: ProgressBus, request_id: str | None = None) -> None:
@@ -365,6 +381,21 @@ async def run_agent(req: ItineraryRequest, bus: ProgressBus, request_id: str | N
             if not tool_uses:
                 if resp.stop_reason == "pause_turn":
                     continue
+                if resp.stop_reason == "end_turn" and state["itinerary"] is None and state.get("empty_turn_retries", 0) == 0:
+                    state["empty_turn_retries"] = 1
+                    logger.warning(
+                        "Turn ended with no tool call and no itinerary request_id=%s; nudging model to submit",
+                        request_id,
+                    )
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "You stopped without calling a tool. Call submit_itinerary now with "
+                            f"the complete {req.days}-day plan based on the research you already "
+                            "gathered. Do not explain — just call the tool."
+                        ),
+                    })
+                    continue
                 break
             
             results = await _execute_tool_batch(tool_uses, client, bus, state, req, request_id=request_id)
@@ -391,7 +422,7 @@ async def run_agent(req: ItineraryRequest, bus: ProgressBus, request_id: str | N
 
     except APIStatusError as e:
         logger.exception("Agent API error request_id=%s status=%s", request_id, e.status_code)
-        if e.status_code == 429 or e.status_code >= 500:
+        if _is_transient(e):
             await bus.error("The AI service is briefly overloaded. Please try again in a moment.")
         else:
             await bus.error("Planning failed due to an invalid AI request. Please try again.")
